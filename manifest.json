@@ -1,0 +1,14 @@
+
+{
+    "display_name": "Persona Weaver · 人物工坊本地自用版",
+    "name": "st-persona-weaver",
+    "version": "3.4.9",
+    "auto_update": false,
+    "author": "Yellows & AI",
+    "description": "本地自用改版：独立人设／融入世界，两套模板和人物因果规则；上游3.4.6",
+    "js": "index.js",
+    "css": "style.css",
+    "type": "extension",
+    "notes": "本地自用版3.4.9，基于上游3.4.6。独立模式可选读取酒馆预设，其他自动参考保持隔离；融合模式明确勾选条目；两套模板与提示词单独保存；亲密关系、成人内容、特殊生理、详细装备四个可选模块。请先备份原扩展，只加载一份，不在线更新覆盖自用版。"
+}
+
