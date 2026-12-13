@@ -1,61 +1,11 @@
-# 🧙‍♂️ Persona Weaver (User人设生成器)
+# 人物工坊 3.7.0｜创作方法论 2.0
 
-[中文] | [English](#english)
+基于 3.6.0-hotfix.2。升级前在提示词面板导出工作区，将原扩展目录另存到扩展目录外。安装包根目录即扩展文件。已有 hotfix.2 请覆盖 index.js、manifest.json、persona-craft.mjs、craft-prompts.mjs，新增同级 legacy-11.mjs（仅比对迁移，不能漏）。保留原 CSS。强刷确认 3.7.0。不要双开两个版本或清站点数据。
 
-SillyTavern 原生扩展插件。旨在利用 AI 智能生成、深度润色和管理您的 User Persona（用户人设），支持智能对比编辑与世界书自动联动。
+旧版本数据按同一酒馆站点读取，工作区优先级：v3 IndexedDB、v3 localStorage、v2 IndexedDB、v2 localStorage、v1 localStorage。首次保存写 pw_local_craft_v3，旧工作区不删除。存储与浏览器、站点和端口绑定。等工作区保存完成再关页。API 配置、历史、主题等共享设置仍使用原有存储，遇到共享设置未保存警告要单独处理。导出工作区不等于整站备份。
 
-## ✨ 核心功能
+标准旧模板自动换用四套新默认，模块选择保留。3.6 对应路线原样粘贴的 1.1（忽略换行与首尾空白）改用 2.0，其余手改模板与规则继续生效。人设模式面板标明来源。想体验新版请先导出，再点“恢复本路线 2.0 模板”；“换回上份模板”仅保留上一份快照，不是完整版本历史。提示词面板的“恢复本项规则”只针对所选任务，不影响模板。自定义规则整段替换。旧人物结果不自动重写；首次对比请先备份旧稿，用空白结果开始新生成。
 
-*   **AI 智能生成**：根据简单的自然语言描述（或内置 YAML 模版），自动生成结构化、高质量的用户人设。
-*   **深度润色 & 智能对比**：
-    *   对现有设定不满意？输入修改意见，AI 智能重写。
-    *   提供 **Diff (差异对比)** 视图，直观展示修改前后的变化，支持选择性保留或直接编辑。
-*   **草稿箱系统**：自动或手动保存生成记录到草稿箱，灵感永不丢失，随时一键回填。
-*   **世界书联动**：自动检测当前绑定的世界书，将设定作为条目一键写入，实现剧情深度绑定。
-*   **独立 API 支持**：支持配置独立的 API（如 OpenAI、DeepSeek 等）进行后台生成，不占用主对话的上下文和模型配置。
-*   **移动端适配**：优化的 UI 设计，支持手机端触摸滑动与悬浮操作。
+回退：导出 3.7 新稿，恢复备份目录或另附的 hotfix.2 包，强刷。3.6 只读取旧工作区，不显示 3.7 新稿；已应用到酒馆的内容及共享设置不随回退撤销。
 
-## 📦 安装方法
-
-1.  **前置需求**：建议安装并启用 [TavernHelper (JS-Slash-Runner)](https://github.com/n0vi028/JS-Slash-Runner) 插件以获得最佳的世界书操作体验（非强制，但推荐）。
-2.  打开 SillyTavern 的 **Extensions (扩展)** 页面。
-3.  点击 **Install Extension**。
-4.  在 URL 栏输入本仓库地址：`[https://github.com/sisisisilviaxie-star/st-persona-weaver]`
-5.  点击 **Save** 并刷新页面。
-
-## 📖 使用简述
-
-1.  安装后，输入框上方会出现 **魔棒图标** (<i class="fa-solid fa-wand-magic-sparkles"></i>)，点击即可打开面板。
-2.  **生成**：在编辑页输入您的要求，点击生成。
-3.  **润色**：选中生成结果中的某段文字，点击浮现的“修改”按钮，或直接在下方输入意见进行润色。
-4.  **保存**：点击“保存”将结果存入草稿，或点击“覆盖当前人设”直接应用。
-
----
-
-<a name="english"></a>
-## English
-
-**Persona Weaver** is a native extension for SillyTavern that uses AI to help create, refine, and manage User Personas, with automatic World Info synchronization.
-
-### ✨ Features
-
-*   **AI Generation**: Automatically generate detailed, structured User Personas (YAML) based on simple prompts or templates.
-*   **Smart Refinement & Diff View**: 
-    *   Refine your persona with natural language instructions.
-    *   **Smart Contrast**: Visually compare the original vs. refined text side-by-side, allowing you to selectively apply changes or edit directly.
-*   **Drafts System**: Auto-save your generation history to the Drafts tab. Never lose an idea again.
-*   **World Info Sync**: Automatically detects bound World Info books and allows one-click saving of your persona as an entry.
-*   **Independent API**: Supports configuring a separate API (e.g., OpenAI, DeepSeek) for generation tasks, keeping your main chat context free.
-*   **Mobile Friendly**: Optimized UI for touch screens and mobile devices.
-
-### 📦 Installation
-
-1.  **Prerequisite**: [TavernHelper (JS-Slash-Runner)](https://github.com/n0vi028/JS-Slash-Runner) is recommended for full World Info features.
-2.  Open **Extensions** in SillyTavern.
-3.  Click **Install Extension**.
-4.  Paste the repo URL: `https://github.com/sisisisilviaxie-star/st-persona-weaver`
-5.  Click **Save** and reload.
-
-## 📄 License
-
-MIT License
+开发验证：Node 24，在解压目录执行 node --test test-*.mjs。无真实模型、酒馆宿主或浏览器实机测试。旧版作者与上游信息见 LOCAL-NOTICE.md 和 README-upstream.md。

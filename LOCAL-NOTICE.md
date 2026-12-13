@@ -1,4 +1,6 @@
-# Local craft edition 3.4.9
+# Local craft edition 3.5.0
+
+3.5.0: stability fixes on local c1142c0; see README.md. Original README preserved in README-upstream.md.
 
 3.4.9: four optional schema modules (intimacy, adult-only content, physiology, equipment); saved per mode and target. Unticking removes untouched blank modules only and preserves edited content and generated profiles.
 

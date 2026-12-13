@@ -1,17 +1,22 @@
 
 import { extension_settings, getContext } from "../../../extensions.js";
-import { saveSettingsDebounced, callPopup, getRequestHeaders, saveChat, reloadCurrentChat, saveCharacterDebounced } from "../../../../script.js";
+import * as hostScript from '../../../../script.js';
+import { callPopup, getRequestHeaders, saveChat, reloadCurrentChat, saveCharacterDebounced } from "../../../../script.js";
 
 import { OPTIONAL_MODULES, applyOptionalModules, MODE_NAMES, RULE_NAMES, defaultTemplate, defaultRule, normalizeState, sourcePolicy, buildCraftRequest, selectEntries } from './persona-craft.mjs';
 const extensionName = "st-persona-weaver";
-const CURRENT_VERSION = "3.4.9"; // Local craft edition, upstream 3.4.6
-const LOCAL_STORAGE_KEY = 'pw_local_craft_v1';
+const CURRENT_VERSION = "3.7.0"; // Local craft edition, upstream 3.4.6
+const LOCAL_STORAGE_KEY = 'pw_local_craft_v3';
 const LOCAL_WI_STORAGE_KEY = 'pw_local_craft_wi_v1';
 let localCraft = null;
 let localRuleTask = 'template';
 const localMode = () => localCraft?.mode || 'independent';
 const localSlot = () => localCraft.modes[localMode()];
-const localPolicy = () => sourcePolicy(localMode(),localSlot().sources,uiStateCache.chatHistory?.enabled);
+const whoNow=()=>uiStateCache.generationMode==='npc'?'npc':'user';
+const route=()=>whoNow()==='npc'?npcContext:userContext;
+const routeRule=task=>route().rules[task]??defaultRule(localMode(),task,whoNow());
+const routeTemplate=()=>applyOptionalModules(defaultTemplate(localMode(),whoNow()),route().modules);
+const localPolicy = () => sourcePolicy(localMode(),route().sources,uiStateCache.chatHistory?.enabled);
 
 
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/sssilvia27/st-persona-weaver/main/manifest.json";
@@ -675,7 +680,7 @@ async function collectContextData() {
         const boundBooks = await getContextWorldBooks();
         const manualBooks = window.pwExtraBooks || [];
         const allBooks = [...new Set([...boundBooks, ...manualBooks])];
-        if (allBooks.length > 20) throw new Error('参考世界书超过20本，请减少绑定或额外选择后再生成。');
+        // Only load selected references.
 
         for (const bookName of allBooks) {
             await yieldToBrowser();
@@ -689,16 +694,19 @@ async function collectContextData() {
             } else {
                 try {
                     const savedSelection = loadWiSelection(bookName);
+                    if (!savedSelection?.length) continue;
                     const entries = await getWorldBookEntries(bookName);
-                    selectEntries(entries,savedSelection).forEach(entry => {
+                    const selected = selectEntries(entries,savedSelection);
+                    if (selected.length !== new Set(savedSelection.map(String)).size) throw Error('部分已选条目缺失或读取失败');
+                    selected.forEach(entry => {
                         wiContent.push(`[DB:${bookName} UID:${entry.uid} ${entry.displayName}] ${entry.content}`);
                     });
                 } catch(err) {
-                    console.warn(`[PW] Failed to auto-fetch book ${bookName}`, err);
+                    throw Error(`《${bookName}》${err.message}，请重新检查勾选。`);
                 }
             }
         }
-    } catch (e) { console.warn(e); }
+    } catch (e) { throw Error(`世界书读取失败：${e.message}`); }
 
     const selectedIdx = $('#pw-greetings-select').val();
     if (localPolicy().greetings && selectedIdx !== "" && selectedIdx !== null && currentGreetingsList[selectedIdx]) {
@@ -717,10 +725,7 @@ function getActivePersonaDescription() {
     const context = getContext();
     if (context && context.powerUserSettings) {
         if (context.powerUserSettings.persona_description) return context.powerUserSettings.persona_description;
-        const selected = context.powerUserSettings.persona_selected;
-        if (selected && context.powerUserSettings.personas && context.powerUserSettings.personas[selected]) {
-            return context.powerUserSettings.personas[selected];
-        }
+        return context.powerUserSettings.persona_descriptions?.[hostScript.user_avatar]?.description ?? '';
     }
     return "";
 }
@@ -887,17 +892,16 @@ function getPresetHintText(val) {
 async function runGeneration(data, apiConfig, isTemplateMode = false) {
     if(!localCraft)loadData();
     if(localRulesDirty())throw new Error('请先保存或恢复正在编辑的提示词，再生成。');
-    const requestMode=localMode(), requestSources={...localSlot().sources}, requestRules={...localSlot().rules};
+    const requestMode=localMode(), requestSources={...route().sources}, requestRules={...route().rules};
     const policy = sourcePolicy(requestMode,requestSources,uiStateCache.chatHistory?.enabled);
     let charName = "待创建NPC";
     if (policy.char && window.TavernHelper && window.TavernHelper.getCharData) {
         const cData = window.TavernHelper.getCharData('current');
         if (cData) charName = cData.name;
     }
-    const currentName = $('.persona_name').first().text().trim() || 
-                        $('h5#your_name').text().trim() || "User";
+    const currentName = requestMode === 'independent' ? 'User' : (getContext().powerUserSettings?.personas?.[hostScript.user_avatar] || getContext().name1 || 'User');
 
-    if (!promptsCache || !promptsCache.personaGen) loadData(); 
+    if (!localCraft && !promptsCache?.personaGen) loadData(); 
 
     const rawCharInfo = policy.char ? getCharacterInfoText() : '';
     const rawWi = policy.world ? (data.wiText || '') : '';
@@ -930,8 +934,9 @@ async function runGeneration(data, apiConfig, isTemplateMode = false) {
     $('#pw-local-reference-report').text((rawWi?rawWi.split('\n').filter(s=>s.startsWith('[DB:')).map(s=>s.match(/^\[DB:[^\]]*\]/)?.[0]||'').join('\n'):'世界书：未使用')+'\n额外参考来源：'+JSON.stringify(policy));
     const craft = buildCraftRequest({mode:requestMode,task:craftTask,target:isNpcMode?'npc':'user',name:isNpcMode?'用户要求创建或修改的NPC':currentName,
         template:getCurrentTemplate(),request:requestText,current:currentText,rules:requestRules[craftTask],sources:requestSources,
-        references:{world:rawWi,char:rawCharInfo,greetings:rawGreetings,persona:rawUserPersona,chat:rawChatHistory,chatEnabled:chatInferEnabled}});
-    activeSystemPrompt = craft.system + (activeSystemPrompt ? '\n\n用户主动启用的酒馆预设：\n'+activeSystemPrompt : '');
+        references:{world:rawWi,char:rawCharInfo,greetings:rawGreetings,persona:rawUserPersona,chat:rawChatHistory,chatEnabled:chatInferEnabled,preset:activeSystemPrompt}});
+    activeSystemPrompt = craft.system;
+    $('#pw-local-reference-report').prepend(`${MODE_NAMES[requestMode]} · ${isNpcMode?'NPC':'User'} · ${RULE_NAMES[craftTask]} · ${requestRules[craftTask]?'自定义':'方法论 2.0'}\n`);
     userMessageContent = craft.user;
     prefillContent = ''; // Custom schemas have no hard-coded assistant prefix.
 
@@ -972,6 +977,8 @@ async function runGeneration(data, apiConfig, isTemplateMode = false) {
         }
     }
 
+    if (requestMode === 'independent' && selectedAvatarImages.length && !confirm(`独立模式：本次附加之前选中的 ${selectedAvatarImages.length} 张头像？取消则不附图，继续生成。`)) selectedAvatarImages.length = 0;
+    $('#pw-local-reference-report').append(`\n头像：${selectedAvatarImages.length} 张`);
     console.log(`[PW] Sending Prompt... Mode: ${isNpcMode ? 'NPC' : 'User'}${selectedAvatarImages.length ? ` [+${selectedAvatarImages.length} images]` : ''}`);
     
     let responseContent = "";
@@ -1113,21 +1120,12 @@ async function runGeneration(data, apiConfig, isTemplateMode = false) {
 
                 // 非流式路径：整体 JSON 解析（保留原逻辑）
                 const json = await res.json();
-                if (isAnthropic) {
-                    return json.content[0].text;
-                }
-                if (json.choices && json.choices[0]?.message?.content) {
-                    return json.choices[0].message.content;
-                }
-                if (json.content && json.content[0]?.text) {
-                    return json.content[0].text;
-                }
-                throw new Error("无法解析 API 返回格式");
+                return readCompletedJson(json);
             } else {
                 if (window.TavernHelper && typeof window.TavernHelper.generateRaw === 'function') {
                     // should_stream 让 TavernHelper 走流式管道，避免 Cloudflare / 酒馆 Node 后端
                     // 在等完整响应时 504。generateRaw 内部会累积 token 后一次性返回完整字符串。
-                    return await window.TavernHelper.generateRaw({
+                    return await Promise.race([window.TavernHelper.generateRaw({
                         user_input: '', 
                         ordered_prompts: messages,
                         overrides: { 
@@ -1137,7 +1135,7 @@ async function runGeneration(data, apiConfig, isTemplateMode = false) {
                         },
                         injects: [], max_chat_history: 0,
                         should_stream: useStream
-                    });
+                    }), new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(new Error('abort')), {once:true}))]);
                 } else {
                     throw new Error("ST版本过旧或未安装 TavernHelper");
                 }
@@ -1147,6 +1145,12 @@ async function runGeneration(data, apiConfig, isTemplateMode = false) {
         try {
             responseContent = await doRequest(promptArray);
         } catch (err) {
+            if (err?.partial && confirm(`${err.message}\n已收到 ${err.partial.length} 字符，下载未完成文本吗？`)) {
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(new Blob([err.partial],{type:'text/plain;charset=utf-8'}));
+                a.download = `PW-incomplete-${Date.now()}.txt`;
+                a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+            }
             // 分类：
             //   1) 我们自己触发的超时（timedOutBySelf）—— 明确提示超时 + 指引，不做自动重试（再试也一样超时）
             //   2) 其它 AbortError / 网络层错误（TypeError: Failed to fetch 等）—— 给出网络层原因
@@ -1198,6 +1202,7 @@ async function runGeneration(data, apiConfig, isTemplateMode = false) {
         responseContent = responseContent.replace(/^```[a-z]*\s*/i, '').replace(/\s*```$/, '').trim();
     }
 
+    if (!responseContent.trim()) throw Error('清理格式后没有正文，已保留原稿。');
     return responseContent;
 }
 
@@ -1205,13 +1210,17 @@ async function runGeneration(data, apiConfig, isTemplateMode = false) {
 // 存储与系统函数
 // ============================================================================
 
+const sharedFailures=new Map();
+function sharedWarning(){return sharedFailures.size?'共享设置或记录未保存：'+[...sharedFailures.values()].join('、'):'';}
 function safeLocalStorageSet(key, value) {
     try {
-        localStorage.setItem(key, value);
+        if(localStorage.getItem(key)!==value)localStorage.setItem(key, value);
+        if(sharedFailures.delete(key))$('#pw-shared-note').text(sharedWarning());
     } catch (e) {
-        if (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED') {
-            toastr.error(TEXT.TOAST_QUOTA_ERROR);
-        }
+        const first=!sharedFailures.size;
+        sharedFailures.set(key,`${key} (${e.name})`);
+        $('#pw-shared-note').text(sharedWarning());
+        if(first)toastr.warning(sharedWarning());
     }
 }
 
@@ -1315,15 +1324,68 @@ function loadData() {
 function initLocalCraft() {
     const legacy={user:structuredClone(userContext),npc:structuredClone(npcContext),prompts:structuredClone(promptsCache)};
     let saved=null;
-    try{const raw=localStorage.getItem(LOCAL_STORAGE_KEY);saved=raw?JSON.parse(raw):null;}catch(e){throw new Error('本地模式配置无法读取，请先备份浏览器数据再处理；未覆盖旧数据。');}
+    try{const raw=workspaceRaw??localStorage.getItem(LOCAL_STORAGE_KEY)??localStorage.getItem('pw_local_craft_v2')??localStorage.getItem('pw_local_craft_v1');saved=raw?JSON.parse(raw):null;}catch(e){throw new Error('本地模式配置无法读取，请先备份浏览器数据再处理；未覆盖旧数据。');}
     localCraft=normalizeState(saved,legacy);
+    for (const slot of Object.values(localCraft.modes)) {
+        for (const c of Object.values(slot.contexts)) c.hasResult = Boolean(c.result.trim());
+    }
     userContext=structuredClone(localSlot().contexts.user);
     npcContext=structuredClone(localSlot().contexts.npc);
 }
-function saveLocalCraft() {
+let workspaceRaw, workspaceDB, storageNote='', storageIssue='', storageRevision=0, storageFailed=false, preparing;
+function prepareWorkspace(){
+    if(preparing)return preparing;
+    preparing=new Promise((resolve,reject)=>{
+        if(!globalThis.indexedDB)return resolve();
+        const req=indexedDB.open('PersonaWeaver-workspace',1);
+        req.onupgradeneeded=()=>req.result.createObjectStore('drafts');
+        req.onerror=()=>reject(req.error);
+        req.onblocked=()=>reject(Error('请关闭其他酒馆标签页后重试'));
+        req.onsuccess=()=>{
+            const db=req.result;
+            db.onversionchange=()=>db.close();
+            try{
+                const read=db.transaction('drafts').objectStore('drafts').get(LOCAL_STORAGE_KEY);
+                read.onerror=()=>reject(read.error);
+                read.onsuccess=()=>{
+                    workspaceDB=db;
+                    if(read.result!=null){workspaceRaw=read.result;storageIssue='备用存储';storageNote='工作区已从 IndexedDB 读取';return resolve();}
+                    try{
+                        if(localStorage.getItem(LOCAL_STORAGE_KEY)!=null)return resolve();
+                        const old=db.transaction('drafts').objectStore('drafts').get('pw_local_craft_v2');
+                        old.onerror=()=>reject(old.error);
+                        old.onsuccess=()=>{if(old.result!=null){workspaceRaw=old.result;storageIssue='备用存储';storageNote='已读取 3.6 工作区，首次保存将写入独立副本';}resolve();};
+                    }catch(e){reject(e);}
+                };
+            }catch(e){reject(e);}
+        };
+    }).catch(e=>{preparing=null;throw e;});
+    return preparing;
+}
+function snapshotWorkspace(){localSlot().contexts={user:structuredClone(userContext),npc:structuredClone(npcContext)};}
+function saveLocalCraft(){
     if(!localCraft)return;
-    localSlot().contexts={user:structuredClone(userContext),npc:structuredClone(npcContext)};
-    localStorage.setItem(LOCAL_STORAGE_KEY,JSON.stringify(localCraft));
+    const rev=++storageRevision;
+    function note(text){storageNote=text;$('#pw-storage-note').text(text);}
+    function fail(e){
+        if(rev!==storageRevision)return;
+        note(`未保存，仅在内存中（${storageIssue} / ${e?.name||'写入失败'}）。请先导出，勿刷新。`);
+        if(!storageFailed)toastr.error(storageNote);
+        storageFailed=true;
+    }
+    try{
+        snapshotWorkspace();const raw=JSON.stringify(localCraft);
+        if(!storageIssue||!workspaceDB){
+            try{localStorage.setItem(LOCAL_STORAGE_KEY,raw);if(storageFailed)note('工作区已保存');storageFailed=false;storageIssue='';return;}
+            catch(e){storageIssue=e.name||'localStorage';if(!workspaceDB)return fail(e);}
+        }
+        note(`工作区正在写入 IndexedDB（${storageIssue}）…`);
+        const tx=workspaceDB.transaction('drafts','readwrite');
+        tx.onabort=()=>fail(tx.error);
+        let queued=false;
+        tx.oncomplete=()=>{if(queued&&rev===storageRevision){storageFailed=false;workspaceRaw=raw;note(`工作区已保存至 IndexedDB（${storageIssue}）`);}};
+        tx.objectStore('drafts').put(raw,LOCAL_STORAGE_KEY);queued=true;
+    }catch(e){fail(e);}
 }
 const escLocal = value => String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 function localPanelHtml() {
@@ -1331,38 +1393,64 @@ function localPanelHtml() {
     return `<section id="pw-local-panel" class="pw-card-section" style="margin:10px 0;padding:12px;">
       <label for="pw-local-mode">人设模式 · 本地自用版 ${CURRENT_VERSION}</label>
       <select id="pw-local-mode" class="pw-input">${Object.entries(MODE_NAMES).map(([k,v])=>`<option value="${k}" ${localMode()===k?'selected':''}>${v}</option>`).join('')}</select>
+      <div id="pw-shared-note" role="status">${escLocal(sharedWarning())}</div>
+      <div id="pw-craft-focus" style="margin:6px 0;font-size:.9em"></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" id="pw-restore-route" class="pw-mini-btn">恢复本路线 2.0 模板</button><button type="button" id="pw-undo-template" class="pw-mini-btn">换回上份模板</button></div>
+      <div id="pw-storage-note" role="status">${escLocal(storageNote)}</div>
       <p id="pw-local-hint" style="font-size:.85em;line-height:1.6;"></p>
-      <div id="pw-local-sources" style="display:flex;flex-wrap:wrap;gap:10px;">${[['char','参考当前角色卡'],['greetings','参考所选开场白'],['persona','参考当前User资料'],['preset','读取酒馆预设（使用原预设选择器）']].map(([k,v])=>`<label><input type="checkbox" data-pw-local-source="${k}" ${localSlot().sources[k]?'checked':''}> ${v}</label>`).join('')}</div>
+      <div id="pw-local-sources" style="display:flex;flex-wrap:wrap;gap:10px;">${[['char','参考当前角色卡'],['greetings','参考所选开场白'],['persona','参考当前User资料'],['preset','读取酒馆预设（使用原预设选择器）']].map(([k,v])=>`<label><input type="checkbox" data-pw-local-source="${k}" ${route().sources[k]?'checked':''}> ${v}</label>`).join('')}</div>
       <p style="font-size:.8em;opacity:.8;">融合模式的世界书仅使用明确勾选的条目；聊天记录由下方原有开关控制。生成不会自动写入世界书。</p>
       <fieldset id="pw-local-modules" style="margin:10px 0;padding:10px;"><legend>可选扩展模块 · 当前人物模板</legend><div style="display:flex;flex-wrap:wrap;gap:12px;">${Object.entries(OPTIONAL_MODULES).map(([k,m])=>`<label><input type="checkbox" data-pw-local-module="${k}"> ${m.name}</label>`).join('')}</div><p style="font-size:.8em;opacity:.8;">勾选即补入模板；取消只移除原样空白模块，已修改的字段和生成结果保留。两模式及User/NPC分别保存。成人内容仅适用于明确成年的人物。</p></fieldset>
       <details><summary>本次参考资料</summary><pre id="pw-local-reference-report" style="white-space:pre-wrap;font-size:.8em;">生成后显示实际使用的资料来源；完整内容可在系统页请求预览查看。</pre></details>
-      <details><summary>本模式提示词与旧版资料</summary>
+      <details><summary id="pw-route-title">当前路线提示词与旧版资料</summary>
+        <p>这里编辑本路线的完整系统提示词。保存只影响所选任务。旧版规则仅供手动选用；预设仅作为文风参考。</p>
         <label for="pw-local-rule-type">任务规则</label><select id="pw-local-rule-type" class="pw-input">${Object.entries(RULE_NAMES).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
-        <textarea id="pw-local-rule" class="pw-textarea" style="min-height:180px;" aria-label="本模式任务规则">${escLocal(localSlot().rules.template ?? defaultRule(localMode(),'template'))}</textarea>
-        <div style="display:flex;flex-wrap:wrap;gap:6px;"><button id="pw-local-rule-save" class="pw-mini-btn">保存规则</button><button id="pw-local-rule-reset" class="pw-mini-btn">恢复本项规则</button><button id="pw-local-legacy-template" class="pw-mini-btn">载入改版前模板</button><button id="pw-local-export" class="pw-mini-btn">导出本地配置备份</button></div>
+        <textarea id="pw-local-rule" class="pw-textarea" style="min-height:180px;" aria-label="本模式任务规则">${escLocal(routeRule('template'))}</textarea>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;"><button id="pw-route-legacy" class="pw-mini-btn">载入 3.5 旧规则草稿</button><button id="pw-local-rule-save" class="pw-mini-btn">保存规则</button><button id="pw-local-rule-reset" class="pw-mini-btn">恢复本项规则</button><details><summary>旧版资料</summary><button type="button" id="pw-local-legacy-template" class="pw-mini-btn">载入首次改版前的旧模板</button></details><button id="pw-local-export" class="pw-mini-btn">导出本地配置备份</button></div>
         <p style="font-size:.8em;opacity:.8;">模板使用原有“编辑模版”入口；两模式分别保存。此处规则是实际生效规则，公共人物原则由程序附加；旧版Prompt编辑区仅保留查看。提示词编辑后先保存再切换。</p>
       </details>
     </section>`;
 }
+function showCraftFocus(){
+    const c=route();
+    const custom=Object.keys(c.rules).map(t=>RULE_NAMES[t]).join('、');
+    $('#pw-craft-focus').text(`方法论 2.0 · ${whoNow()==='user'?'User｜形象、身份、能力与自由扮演':'NPC｜动机、主动行动与真实互动'} · ${c.template===routeTemplate()?'内置模板':'自定义或旧模板'}${custom?' · 自定义规则：'+custom:' · 内置规则'}`);
+    $('#pw-undo-template').prop('disabled',typeof c.previousTemplate!=='string');
+}
+function replaceRouteTemplate(next){
+    const c=route();if(next===c.template)return;
+    c.previousTemplate=c.template;c.template=next;$('#pw-template-text').val(next);saveLocalCraft();renderTemplateChips();showCraftFocus();
+}
 function refreshLocalPanel() {
+    showCraftFocus();
     const independent=localMode()==='independent';
     $('#pw-local-mode').val(localMode());
     $('#pw-local-hint').text(independent?'独立人设：仅使用主动输入、当前模板和已有编辑内容；不会读取世界书、角色卡、开场白或聊天；酒馆预设可单独开启，默认关闭。头像仅在主动选中时使用。':'融入世界：先在世界书页勾选参考条目；额外参考来源分别开启。未勾选条目将停止生成并提示。');
     $('#pw-local-sources').show();
     $('#pw-local-sources input').each(function(){$(this).parent().toggle(!independent || $(this).attr('data-pw-local-source')==='preset');});
-    $('#pw-local-sources input').each(function(){$(this).prop('checked',localSlot().sources[$(this).attr('data-pw-local-source')]===true);});
+    $('#pw-local-sources input').each(function(){$(this).prop('checked',route().sources[$(this).attr('data-pw-local-source')]===true);});
     const moduleContext=uiStateCache.generationMode==='npc'?npcContext:userContext;
     $('[data-pw-local-module]').each(function(){$(this).prop('checked',(moduleContext.modules||[]).includes($(this).attr('data-pw-local-module')));});
     $('#pw-chat-infer-row').toggle(!independent);
     const type=$('#pw-local-rule-type').val() || 'template';
-    $('#pw-local-rule').val(localSlot().rules[type] ?? defaultRule(localMode(),type));
+    $('#pw-route-title').text(`${MODE_NAMES[localMode()]} · ${whoNow()==='npc'?'NPC':'User'} · 提示词与旧版资料`);
+    $('#pw-local-rule').val(routeRule(type));
 }
 function captureLocalEditor() {
     const c=uiStateCache.generationMode==='npc'?npcContext:userContext;
-    if($('#pw-template-text').length)c.template=$('#pw-template-text').val();
+    if($('#pw-template-text').length){const incoming=$('#pw-template-text').val();if(typeof incoming==='string'&&incoming!==c.template){c.previousTemplate=c.template;c.template=incoming;}}
     if($('#pw-request').length)c.request=$('#pw-request').val();
     if($('#pw-result-text').length)c.result=$('#pw-result-text').val();
-    c.hasResult=$('#pw-result-area').is(':visible');
+    c.hasResult=Boolean(c.result?.trim());
+}
+function persistEditorText() {
+    const result = $('#pw-result-text').val();
+    const request = $('#pw-request').val();
+    if (typeof result !== 'string' || typeof request !== 'string' || !localCraft) return;
+    const c = uiStateCache.generationMode === 'npc' ? npcContext : userContext;
+    if (c.result === result && c.request === request && c.hasResult === Boolean(result.trim())) return;
+    Object.assign(c, {result, request, hasResult:Boolean(result.trim())});
+    saveLocalCraft();
 }
 function loadLocalEditor() {
     const c=uiStateCache.generationMode==='npc'?npcContext:userContext;
@@ -1374,31 +1462,41 @@ function loadLocalEditor() {
 function localRulesDirty() {
     if(!$('#pw-local-rule').length)return false;
     const task=localRuleTask;
-    return $('#pw-local-rule').val()!==(localSlot().rules[task]??defaultRule(localMode(),task));
+    return $('#pw-local-rule').val()!==routeRule(task);
 }
 function bindLocalEvents() {
+    $(document).on('click.pw','#pw-undo-template',()=>{
+        if(isProcessing)return toastr.warning('请等待生成完成');
+        const prev=route().previousTemplate;
+        if(typeof prev==='string'&&confirm('切换到上份模板？当前模板会保留为下一次可换回的版本。'))replaceRouteTemplate(prev);
+    });
+    $(document).on('click.pw','#pw-route-legacy',()=>{
+        const old=localSlot().rules[localRuleTask];
+        if(!old)return toastr.info('旧版未保存这项自定义规则。');
+        if(confirm('将 3.5 旧规则载入编辑框，替换当前草稿。旧版只含局部规则，请合并所需部分后再保存。')) $('#pw-local-rule').val(old);
+    });
     $(document).on('change.pw','#pw-local-mode',function(){
         if(isProcessing){$(this).val(localMode());return toastr.warning('请等待当前生成结束后切换模式。');}
         if(localRulesDirty()){$(this).val(localMode());return toastr.warning('请先保存或恢复正在编辑的提示词。');}
         const mode=$(this).val();if(!MODE_NAMES[mode]||mode===localMode())return;
-        captureLocalEditor();saveData();localCraft.mode=mode;
+        captureLocalEditor();snapshotWorkspace();localCraft.mode=mode;
         userContext=structuredClone(localSlot().contexts.user);npcContext=structuredClone(localSlot().contexts.npc);
-        saveData();loadLocalEditor();toastr.info('已切换至'+MODE_NAMES[mode]);
+        loadLocalEditor();saveLocalCraft();
     });
     $(document).on('change.pw','[data-pw-local-module]',function(){
         const c=uiStateCache.generationMode==='npc'?npcContext:userContext;
         if(isProcessing){$(this).prop('checked',(c.modules||[]).includes($(this).attr('data-pw-local-module')));return toastr.warning('请等待当前生成结束后调整模块。');}
         captureLocalEditor();const key=$(this).attr('data-pw-local-module');if(!Object.hasOwn(OPTIONAL_MODULES,key))return;
         const selected=new Set(c.modules||[]);if($(this).prop('checked'))selected.add(key);else selected.delete(key);c.modules=[...selected];
-        c.template=applyOptionalModules(c.template,c.modules);$('#pw-template-text').val(c.template);saveData();renderTemplateChips();
+        c.template=applyOptionalModules(c.template,c.modules);$('#pw-template-text').val(c.template);saveData();renderTemplateChips();showCraftFocus();
         if(!selected.has(key)&&c.template.split('\n').includes(OPTIONAL_MODULES[key].name+':'))toastr.info('已取消勾选；该模块已修改，内容保留在模板中。需停用时请在模板编辑器手动移除。');
     });
-    $(document).on('change.pw','[data-pw-local-source]',function(){localSlot().sources[$(this).attr('data-pw-local-source')]=$(this).prop('checked');saveData();});
-    $(document).on('change.pw','#pw-local-rule-type',function(){if(localRulesDirty()){$(this).val(localRuleTask);return toastr.warning('请先保存或恢复当前提示词。');}const t=$(this).val();localRuleTask=t;$('#pw-local-rule').val(localSlot().rules[t]??defaultRule(localMode(),t));});
-    $(document).on('click.pw','#pw-local-rule-save',function(){const t=$('#pw-local-rule-type').val(),text=$('#pw-local-rule').val();if(!text.trim())return toastr.warning('规则不能为空。');localSlot().rules[t]=text;saveData();toastr.success('本模式规则已保存，下次生成生效。');});
-    $(document).on('click.pw','#pw-local-rule-reset',function(){const t=$('#pw-local-rule-type').val();if(!confirm('恢复当前模式的这项默认规则？'))return;delete localSlot().rules[t];saveData();refreshLocalPanel();});
-    $(document).on('click.pw','#pw-local-legacy-template',function(){if(!confirm('用首次改版前的模板替换当前模式模板？当前结果不变。'))return;const who=uiStateCache.generationMode==='npc'?'npc':'user';const old=localCraft.legacy?.[who]?.template;if(!old)return toastr.info('没有旧模板');const c=who==='npc'?npcContext:userContext;c.template=old;$('#pw-template-text').val(old);saveData();renderTemplateChips();});
-    $(document).on('click.pw','#pw-local-export',function(){captureLocalEditor();saveData();const blob=new Blob([JSON.stringify(localCraft,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='PersonaWeaver-local-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+    $(document).on('change.pw','[data-pw-local-source]',function(){route().sources[$(this).attr('data-pw-local-source')]=$(this).prop('checked');saveData();});
+    $(document).on('change.pw','#pw-local-rule-type',function(){if(localRulesDirty()){$(this).val(localRuleTask);return toastr.warning('请先保存或恢复当前提示词。');}const t=$(this).val();localRuleTask=t;$('#pw-local-rule').val(routeRule(t));});
+    $(document).on('click.pw','#pw-local-rule-save',function(){const t=$('#pw-local-rule-type').val(),text=$('#pw-local-rule').val();if(!text.trim())return toastr.warning('规则不能为空。');if(text===defaultRule(localMode(),t,whoNow()))delete route().rules[t];else route().rules[t]=text;showCraftFocus();saveLocalCraft();if(!storageIssue&&!storageFailed)toastr.success('当前路线的本项规则已保存。');});
+    $(document).on('click.pw','#pw-local-rule-reset',function(){const t=$('#pw-local-rule-type').val();if(!confirm('恢复当前模式的这项默认规则？'))return;delete route().rules[t];saveData();refreshLocalPanel();});
+    $(document).on('click.pw','#pw-local-legacy-template',function(){if(!confirm('用首次改版前的模板替换当前模式模板？当前结果不变。'))return;const who=uiStateCache.generationMode==='npc'?'npc':'user';const old=localCraft.legacy?.[who]?.template;if(!old)return toastr.info('没有旧模板');if(!isProcessing)replaceRouteTemplate(old);});
+    $(document).on('click.pw','#pw-local-export',function(){captureLocalEditor();snapshotWorkspace();const backup={...localCraft};if(localRulesDirty())backup.unsavedRule={mode:localMode(),target:whoNow(),task:localRuleTask,text:$('#pw-local-rule').val()};const blob=new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='PersonaWeaver-local-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 }
 
 function saveData() {
@@ -1541,6 +1639,22 @@ function resolveMaxTokens(modelName, isAnthropic) {
 //   - Anthropic  ：`event: content_block_delta` + `data: {"delta":{"type":"text_delta","text":"..."}}`
 //   - 忽略 ping / 心跳 / 空 event，对不完整 JSON 静默跳过
 // 每收到 chunk 就回调 onDelta(text) 供 UI 渐进显示（目前 Persona Weaver 不用，留做扩展）。
+function checkCompletion(text, reason, ended, damaged = false) {
+    const status = reason == null ? '' : String(reason).toLowerCase();
+    if (damaged || (status ? !['stop','end_turn','stop_sequence'].includes(status) : !ended)) {
+        const message = damaged ? '响应损坏' : ['length','max_tokens','max_output_tokens','model_context_window_exceeded'].includes(status) ? '已达输出上限' : `未确认正常结束（${status || '缺少结束标志'}）`;
+        const error = Error(message + '，原稿未覆盖。');
+        error.partial = text;
+        throw error;
+    }
+    if (!text?.trim()) throw Error('响应无正文，原稿未覆盖。');
+    return text;
+}
+function readCompletedJson(json) {
+    const choice = json.choices?.[0];
+    const text = choice?.message?.content ?? json.content?.map(b=>b.text || '').join('');
+    return checkCompletion(text, choice?.finish_reason ?? json.stop_reason, true);
+}
 async function readSSEResponse(res, isAnthropic, onDelta) {
     if (!res.body || !res.body.getReader) {
         const text = await res.text();
@@ -1551,6 +1665,7 @@ async function readSSEResponse(res, isAnthropic, onDelta) {
     let buffer = '';
     let fullText = '';
     let sawAnyDelta = false;
+    let reason, ended = false, damaged = false;
 
     const processEvent = (event) => {
         const lines = event.split('\n');
@@ -1558,9 +1673,14 @@ async function readSSEResponse(res, isAnthropic, onDelta) {
             const line = rawLine.replace(/\r$/, '');
             if (!line.startsWith('data:')) continue;
             const dataStr = line.substring(5).trim();
-            if (!dataStr || dataStr === '[DONE]') continue;
+            if (!dataStr) continue;
+            if (dataStr === '[DONE]') { ended = true; continue; }
             let json;
-            try { json = JSON.parse(dataStr); } catch { continue; }
+            try { json = JSON.parse(dataStr); } catch { damaged = true; continue; }
+            if (json.type === 'message_stop') ended = true;
+            const next = json.choices?.[0]?.finish_reason ?? json.delta?.stop_reason ?? json.stop_reason;
+            if (next && reason && next !== reason) damaged = true;
+            reason = next ?? reason;
 
             let piece = '';
             if (isAnthropic) {
@@ -1610,7 +1730,9 @@ async function readSSEResponse(res, isAnthropic, onDelta) {
     };
 
     while (true) {
-        const { value, done } = await reader.read();
+        let chunk;
+        try { chunk = await reader.read(); } catch (error) { error.partial = fullText; throw error; }
+        const { value, done } = chunk;
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         // SSE 事件以空行分隔，同时兼容 \r\n\r\n
@@ -1633,7 +1755,7 @@ async function readSSEResponse(res, isAnthropic, onDelta) {
     if (!fullText && !sawAnyDelta) {
         throw new Error("流式响应为空（可能被反代吞掉或模型未返回文本）。可尝试关闭『流式输出』切回非流式模式。");
     }
-    return fullText;
+    return checkCompletion(fullText,reason,ended,damaged);
 }
 
 function saveAvatarImages() { safeLocalStorageSet(STORAGE_KEY_AVATAR_IMAGES, JSON.stringify(avatarImagesCache)); }
@@ -1660,19 +1782,23 @@ function compressImage(base64, maxSize = 512, quality = 0.7) {
     });
 }
 
-async function forceSavePersona(name, description) {
-    const context = getContext();
-    if (!context.powerUserSettings.personas) context.powerUserSettings.personas = {};
-    context.powerUserSettings.personas[name] = description;
-    context.powerUserSettings.persona_selected = name;
-    const $nameInput = $('#your_name');
-    const $descInput = $('#persona_description');
-    if ($nameInput.length) $nameInput.val(name).trigger('input').trigger('change');
-    if ($descInput.length) $descInput.val(description).trigger('input').trigger('change');
-    const $h5Name = $('h5#your_name');
-    if ($h5Name.length) $h5Name.text(name);
-    await saveSettingsDebounced();
-    return true;
+function forceSavePersona(description) {
+    const id = hostScript.user_avatar;
+    const settings = getContext().powerUserSettings;
+    const name = settings?.personas?.[id];
+    const $editor = $('#persona_description');
+    if (!id || !name || !$editor.length) throw Error('无法确认当前已绑定的人设，请在酒馆中选择人设或手动粘贴。');
+    const before = String($editor.val());
+    if (before !== settings.persona_description || (settings.persona_descriptions?.[id]?.description ?? before) !== before) throw Error('人设编辑区与当前档案不一致，请重新选中后再试。');
+    if (!confirm(`覆盖 ${name}（${id}）的描述？\n${before.length} → ${description.length} 字符\n原文：${before.slice(0,120)}\n新文：${description.slice(0,120)}`)) return;
+    if (hostScript.user_avatar !== id || $editor.val() !== before) throw Error('目标已变化，已取消。');
+    localStorage.setItem('pw_350_before_persona', JSON.stringify({id,name,before,time:Date.now()}));
+    $editor.val(description).trigger('input');
+    if (settings.persona_descriptions?.[id]?.description !== $editor.val() || settings.persona_description !== $editor.val()) {
+        if (hostScript.user_avatar === id) $editor.val(before).trigger('input');
+        throw Error('酒馆未确认描述更新，请检查原人设。');
+    }
+    toastr.info('已更新当前人设，等待酒馆自动保存。');
 }
 
 // [Fix 15] Universal Smart Keyword Logic
@@ -1720,22 +1846,51 @@ function generateSmartKeywordsMulti(names, content, staticTags = []) {
     return [...new Set(allKeys)].filter(k => k && k.length > 1);
 }
 
+function pickWorldTarget(title, items) {
+    return new Promise((resolve,reject)=>{
+        const dialog = document.createElement('dialog');
+        dialog.className = 'pw-book-picker';
+        dialog.setAttribute('aria-label',title);
+        dialog.innerHTML = `<strong></strong><input type="search" class="pw-input" aria-label="搜索列表" placeholder="输入关键词筛选…"><small aria-live="polite"></small><div class="pw-book-options"></div><button type="button" class="pw-mini-btn">取消</button>`;
+        const [heading,search,count,list,cancel] = dialog.children;
+        dialog.addEventListener('close',()=>{dialog.remove();resolve(null);},{once:true});
+        heading.textContent = title;
+        const finish = value => { dialog.close(); dialog.remove(); resolve(value); };
+        cancel.onclick = ()=>finish(null);
+        dialog.oncancel = e=>{e.preventDefault();finish(null);};
+        dialog.onkeydown = e=>e.stopPropagation();
+        const render = ()=>{
+            const q = search.value.trim().toLowerCase();
+            list.replaceChildren();
+            for(const {label,value} of items){
+                if(!label.toLowerCase().includes(q)) continue;
+                const button = document.createElement('button');
+                button.type='button'; button.textContent=label;
+                button.onclick=()=>finish(value);
+                list.append(button);
+            }
+            count.textContent=list.childElementCount ? `显示 ${list.childElementCount} / ${items.length} · 点击选择，写入前另行确认` : '没有匹配项，请更换关键词';
+            list.scrollTop=0;
+        };
+        search.oninput=render; render();
+        document.querySelector('.pw-wrapper').append(dialog);
+        try {dialog.showModal();search.focus({preventScroll:true});} catch(e){dialog.remove();reject(e);}
+    });
+}
+
 async function syncToWorldInfoViaHelper(userName, content) {
     if (!window.TavernHelper) return toastr.error(TEXT.TOAST_WI_ERROR);
 
-    let targetBook = null;
+    const helper = window.TavernHelper;
+    const books = new Set(await getContextWorldBooks(window.pwExtraBooks || []));
     try {
-        const charBooks = window.TavernHelper.getCharWorldbookNames('current');
-        if (charBooks && charBooks.primary) targetBook = charBooks.primary;
-        else if (charBooks && charBooks.additional && charBooks.additional.length > 0) targetBook = charBooks.additional[0];
-    } catch (e) { }
-    
-    if (!targetBook) {
-        const boundBooks = await getContextWorldBooks();
-        if (boundBooks.length > 0) targetBook = boundBooks[0];
-    }
-    
-    if (!targetBook) return toastr.warning(TEXT.TOAST_WI_FAIL);
+        const linked = await helper.getCharWorldbookNames?.('current');
+        for (const b of [linked?.primary,...(linked?.additional || []),...(await helper.getWorldbookNames?.() || [])]) if (b) books.add(b);
+    } catch { /* bound books remain selectable */ }
+    const names = [...books];
+    if (!names.length) return toastr.warning(TEXT.TOAST_WI_FAIL);
+    const targetBook = await pickWorldTarget('保存至世界书', names.map(name=>({label:name,value:name})));
+    if (!targetBook) return;
 
     let entryTitle = "";
     let entryKeys = [];
@@ -1760,15 +1915,24 @@ async function syncToWorldInfoViaHelper(userName, content) {
 
     try {
         const entries = await window.TavernHelper.getLorebookEntries(targetBook);
-        const existingEntry = entries.find(e => e.comment === entryTitle);
-
+        const matches = entries.filter(e => e.comment === entryTitle);
+        let existingEntry;
+        if (matches.length) {
+            const uid = await pickWorldTarget(`《${targetBook}》已有 ${entryTitle}，选择要更新的正文`,[
+                {label:'＋ 另建同名条目',value:'+'},
+                ...matches.map(e=>({label:`UID ${e.uid} · ${String(e.content??'').slice(0,96)}`,value:String(e.uid)}))
+            ]);
+            if (uid === null) return;
+            if (uid.trim() !== '+') {
+                existingEntry = matches.find(e=>String(e.uid)===uid.trim());
+                if (!existingEntry) return toastr.warning('UID 不匹配，未写入。');
+            }
+        }
+        if (!confirm(`《${targetBook}》\n${existingEntry ? '仅更新正文 UID '+existingEntry.uid : '新建启用条目'}：${entryTitle}\n${content.slice(0,160)}`)) return;
         if (existingEntry) {
-            await window.TavernHelper.setLorebookEntries(targetBook, [{ 
-                uid: existingEntry.uid, 
-                content: content, 
-                keys: entryKeys, // 更新 Keys
-                enabled: true 
-            }]);
+            const latest = (await helper.getLorebookEntries(targetBook)).find(e=>e.uid===existingEntry.uid);
+            if (latest?.comment !== entryTitle || latest.content !== existingEntry.content) throw Error('目标已变化，请重新选择。');
+            await helper.setLorebookEntries(targetBook, [{uid:existingEntry.uid,content}]);
         } else {
             const newEntry = { 
                 comment: entryTitle, 
@@ -1777,11 +1941,13 @@ async function syncToWorldInfoViaHelper(userName, content) {
                 enabled: true, 
                 selective: true, 
                 constant: false, 
-                position: { type: 'before_character_definition' } 
+                position: 'before_character_definition'
             };
             await window.TavernHelper.createLorebookEntries(targetBook, [newEntry]);
         }
-        toastr.success(TEXT.TOAST_WI_SUCCESS(targetBook, entryTitle) + `\n触发词: ${entryKeys.join(', ')}`);
+        const saved = await helper.getLorebookEntries(targetBook);
+        if (!saved.some(e=>e.comment===entryTitle && e.content===content && (existingEntry ? e.uid===existingEntry.uid : !entries.some(old=>old.uid===e.uid)))) throw Error('已提交但未核实写入，请先检查世界书，不要重复提交。');
+        toastr.success(TEXT.TOAST_WI_SUCCESS(targetBook, entryTitle));
     } catch (e) { 
         console.error("[PW] World Info Sync Error:", e);
         toastr.error("写入世界书失败: " + e.message); 
@@ -1921,7 +2087,10 @@ function renderAvatarMgmt() {
 
 async function openCreatorPopup() {
     const context = getContext();
-    loadData();
+    if(!localCraft){
+        try{await prepareWorkspace(); if(!localCraft)loadData();}
+        catch(e){console.warn('[PW] workspace read',e.name);return toastr.error('无法读取工作区，已停止以保护旧稿：'+e.message);}
+    }
 
     // Pre-load current user avatar in background
     fetchAvatarAsBase64().then(b64 => {
@@ -1957,9 +2126,7 @@ async function openCreatorPopup() {
 
     const config = { ...defaultSettings, ...extension_settings[extensionName], ...savedState.localConfig };
 
-    let currentName = $('.persona_name').first().text().trim();
-    if (!currentName) currentName = $('h5#your_name').text().trim();
-    if (!currentName) currentName = context.powerUserSettings?.persona_selected || "User";
+    const currentName = [context.powerUserSettings?.personas?.[hostScript.user_avatar],context.name1,$('h5#your_name').text().trim()].find(v=>v && !/^\{\{user\}\}$/i.test(v)) || '当前用户';
 
     const isNpc = uiStateCache.generationMode === 'npc';
     const chatHistEnabled = uiStateCache.chatHistory && uiStateCache.chatHistory.enabled;
@@ -1968,7 +2135,7 @@ async function openCreatorPopup() {
     const charName = getContext().characters[getContext().characterId]?.name || "None";
     
     const newBadge = `<span id="pw-new-badge" title="点击查看更新" style="display:none; cursor:pointer; color:#ff4444; font-size:0.6em; font-weight:bold; vertical-align: super; margin-left: 2px;">NEW</span>`;
-    const headerTitle = `${TEXT.PANEL_TITLE}${newBadge}<span class="pw-header-subtitle">User:${currentName} & Char:${charName}</span>`;
+    const headerTitle = `${TEXT.PANEL_TITLE}${newBadge}<span class="pw-header-subtitle">User:${escLocal(currentName)} &amp; Char:${escLocal(charName)}</span>`;
 
     const chipsDisplay = uiStateCache.templateExpanded ? 'flex' : 'none';
     const chipsIcon = uiStateCache.templateExpanded ? 'fa-angle-up' : 'fa-angle-down';
@@ -2081,7 +2248,7 @@ async function openCreatorPopup() {
 
             <div id="pw-result-area" style="display:${activeData.hasResult ? 'block' : 'none'}; margin-top:15px;">
                 <div class="pw-relative-container">
-                    <textarea id="pw-result-text" class="pw-result-textarea pw-auto-height" placeholder="生成的结果将显示在这里..." style="min-height: 200px;">${escLocal(activeData.result)}</textarea>
+                    <textarea id="pw-result-text" class="pw-result-textarea" placeholder="生成的结果将显示在这里..." style="min-height: 200px;">${escLocal(activeData.result)}</textarea>
                 </div>
                 
                 <div class="pw-refine-toolbar">
@@ -2274,7 +2441,8 @@ async function openCreatorPopup() {
                     <div class="pw-row"><label>Key</label><input type="password" id="pw-api-key" class="pw-input" value="${config.indepApiKey}" style="flex:1;"></div>
                     <div class="pw-row"><label>Model</label>
                         <div style="flex:1; display:flex; gap:5px; width:100%; min-width: 0;">
-                            <select id="pw-api-model-select" class="pw-select" style="flex:1;"><option value="${config.indepApiModel}">${config.indepApiModel}</option></select>
+                            <input type="text" id="pw-api-model-select" class="pw-input" style="flex:1;min-width:0" aria-label="模型 ID" placeholder="手填模型 ID 或从右侧选择" value="${escLocal(config.indepApiModel).replaceAll('"','&quot;')}" autocomplete="off" spellcheck="false">
+                            <select id="pw-model-options" class="pw-select" style="flex:0 1 32%;min-width:75px" aria-label="模型列表"><option value="">选择模型</option></select>
                             <button id="pw-api-fetch" class="pw-btn primary pw-api-fetch-btn" title="刷新模型列表" style="width:auto;"><i class="fa-solid fa-sync"></i></button>
                             <button id="pw-api-test" class="pw-btn primary" style="width:auto;" title="测试连接"><i class="fa-solid fa-plug"></i></button>
                         </div>
@@ -2502,10 +2670,7 @@ const savedTheme = uiStateCache.theme || 'style.css';
         $('#pw-btn-delete-theme').show();
     }
 
-    $('.pw-auto-height').each(function() {
-        this.style.height = 'auto';
-        this.style.height = (this.scrollHeight) + 'px';
-    });
+    // Long editors use native scrolling; resizing on input resets scroll positions.
 
     if (activeData.hasResult) {
         $('#pw-request').addClass('minimized');
@@ -2680,7 +2845,7 @@ function bindEvents() {
         $('#pw-api-profile-name').val(newName);
         $('#pw-api-url').val('').focus(); // 自动聚焦 URL 框方便输入
         $('#pw-api-key').val('');
-        $('#pw-api-model-select').empty().append('<option value="">请填写URL和Key后获取</option>');
+        $('#pw-api-model-select').val('');$('#pw-model-options').empty().append(new Option('选择模型',''));
         
         toastr.success("已创建空白配置，修改将自动保存");
     });
@@ -2706,10 +2871,8 @@ function bindEvents() {
                 $('#pw-api-url').val(prof.url);
                 $('#pw-api-key').val(prof.key);
                 
-                if ($('#pw-api-model-select option[value="'+prof.model+'"]').length === 0 && prof.model) {
-                    $('#pw-api-model-select').append(`<option value="${prof.model}">${prof.model}</option>`);
-                }
-                $('#pw-api-model-select').val(prof.model);
+                $('#pw-model-options').empty().append(new Option('选择模型',''));
+                $('#pw-api-model-select').val(prof.model||'');
 
                 lc.activeApiProfileId = activeId;
                 lc.indepApiUrl = prof.url;
@@ -2748,17 +2911,8 @@ function bindEvents() {
         if (mode === uiStateCache.generationMode) return;
         if(isProcessing)return toastr.warning('请等待当前生成结束后切换User/NPC。');
         
-        // 1. Save current data to context object
-        const curReq = $('#pw-request').val();
-        const curRes = $('#pw-result-text').val();
-        const curTmpl = $('#pw-template-text').val();
-        const hasRes = $('#pw-result-area').is(':visible');
-
-        if (uiStateCache.generationMode === 'npc') {
-            npcContext = { template: curTmpl, request: curReq, result: curRes, hasResult: hasRes };
-        } else {
-            userContext = { template: curTmpl, request: curReq, result: curRes, hasResult: hasRes };
-        }
+        if(localRulesDirty()) return toastr.warning('请先保存或恢复正在编辑的提示词。');
+        captureLocalEditor();
         
         // 2. Switch Mode
         $('.pw-mode-item').removeClass('active');
@@ -2904,7 +3058,7 @@ function bindEvents() {
         let fileName = currentThemeName;
         if (currentThemeName === 'style.css') {
             try {
-                const res = await fetch(`scripts/extensions/third-party/${extensionName}/style.css?v=${CURRENT_VERSION}`);
+                const res = await fetch(new URL(`./style.css?v=${CURRENT_VERSION}`, import.meta.url).href);
                 if (!res.ok) throw new Error("Fetch failed");
                 cssContent = await res.text();
             } catch (e) {
@@ -3109,27 +3263,19 @@ function bindEvents() {
     // Load Main Template logic
     $(document).on('click.pw', '#pw-load-main-template', function() {
         if(confirm("确定要使用默认的 User 主模版吗？这将覆盖当前编辑器内容。")) {
-            const tmpl=defaultTemplate(localMode());
-            $('#pw-template-text').val(tmpl);
-            if (uiStateCache.generationMode === 'npc') npcContext.template = tmpl;
-            else userContext.template = tmpl;
-            saveData();
-            if(!isEditingTemplate) renderTemplateChips();
+            const tmpl=applyOptionalModules(defaultTemplate(localMode(),'user'),route().modules);
+            replaceRouteTemplate(tmpl);
             toastr.success("已载入 User 主模版");
         }
     });
 
     // Reset Template Small Button
-    $(document).on('click.pw', '#pw-reset-template-small', function() {
+    $(document).on('click.pw', '#pw-reset-template-small, #pw-restore-route', function() {
+        if(isProcessing)return toastr.warning('请等待生成完成');
         const isNpc = uiStateCache.generationMode === 'npc';
         const targetName = isNpc ? "NPC" : "User";
         if(confirm(`确定要恢复为默认的 ${targetName} 模版吗？`)) {
-            const fallbackT = defaultTemplate(localMode());
-            $('#pw-template-text').val(fallbackT);
-            if (isNpc) npcContext.template = fallbackT;
-            else userContext.template = fallbackT;
-            saveData();
-            if(!isEditingTemplate) renderTemplateChips();
+            replaceRouteTemplate(routeTemplate());
             toastr.success(`已恢复默认 ${targetName} 模版`);
         }
     });
@@ -3144,7 +3290,7 @@ function bindEvents() {
         
         try {
             const contextData = await collectContextData();
-            const charInfoText = getCharacterInfoText(); 
+            const charInfoText = localPolicy().char ? getCharacterInfoText() : '';  
             const hasCharInfo = charInfoText && charInfoText.length > 50; 
             const hasWi = contextData.wi && contextData.wi.length > 10;
 
@@ -3161,7 +3307,7 @@ function bindEvents() {
 
                 if (useDefault) {
                     const isNpc = uiStateCache.generationMode === 'npc';
-                    const fallbackT = isNpc ? defaultNpcTemplate : defaultYamlTemplate;
+                    const fallbackT = routeTemplate();
                     
                     $('#pw-template-text').val(fallbackT);
                     if (isNpc) npcContext.template = fallbackT;
@@ -3178,6 +3324,7 @@ function bindEvents() {
 
             const modelVal = $('#pw-api-source').val() === 'independent' ? $('#pw-api-model-select').val() : null;
             const config = {
+                request:$('#pw-request').val()||'',
                 wiText: contextData.wi,
                 apiSource: $('#pw-api-source').val(), 
                 indepApiUrl: $('#pw-api-url').val(),
@@ -3213,8 +3360,8 @@ function bindEvents() {
     $(document).on('click.pw', '#pw-save-template', () => {
         const val = $('#pw-template-text').val();
         
-        if (uiStateCache.generationMode === 'npc') npcContext.template = val;
-        else userContext.template = val;
+        if(val!==route().template){route().previousTemplate=route().template;route().template=val;}
+        showCraftFocus();
         saveData();
         
         saveHistory({ 
@@ -3247,11 +3394,7 @@ function bindEvents() {
             toastr.warning("结果区域为空，无内容可应用");
             return;
         }
-        $('#pw-template-text').val(resultText);
-        if (uiStateCache.generationMode === 'npc') npcContext.template = resultText;
-        else userContext.template = resultText;
-        saveData();
-        renderTemplateChips();
+        replaceRouteTemplate(resultText);
         toastr.success("已将结果应用到模版编辑器，请确认后点击「保存模版」");
     });
 
@@ -3318,38 +3461,15 @@ function bindEvents() {
         }
     });
 
-    let _ahTimer = null;
-    const adjustHeight = (el) => {
-        if (_ahTimer) return;
-        _ahTimer = requestAnimationFrame(() => {
-            _ahTimer = null;
-            el.style.height = 'auto';
-            el.style.height = (el.scrollHeight) + 'px';
-        });
-    };
-    $(document).on('input.pw', '.pw-auto-height', function () { adjustHeight(this); });
+    // Never collapse an editor to measure its height while typing.
 
     let saveTimeout;
     const saveCurrentState = () => {
+        persistEditorText();
         clearTimeout(saveTimeout);
+        const owner = $('#pw-request')[0];
         saveTimeout = setTimeout(() => {
-            // [Fix 2] CRITICAL: Guard Clause to prevent wiping on close
-            if ($('#pw-request').length === 0) return;
-
-            const curReq = $('#pw-request').val();
-            const curRes = $('#pw-result-text').val();
-            const hasRes = $('#pw-result-area').is(':visible');
-
-            if (uiStateCache.generationMode === 'npc') {
-                npcContext.request = curReq;
-                npcContext.result = curRes;
-                npcContext.hasResult = hasRes;
-            } else {
-                userContext.request = curReq;
-                userContext.result = curRes;
-                userContext.hasResult = hasRes;
-            }
-
+            if (!owner || $('#pw-request')[0] !== owner) return;
             saveData(); 
             
             // Check if API settings exist before saving legacy
@@ -3360,7 +3480,7 @@ function bindEvents() {
                 currentLc.apiSource = $('#pw-api-source').val();
                 currentLc.indepApiUrl = $('#pw-api-url').val();
                 currentLc.indepApiKey = $('#pw-api-key').val();
-                currentLc.indepApiModel = $('#pw-api-model-select').val() || $('#pw-api-model').val();
+                currentLc.indepApiModel = $('#pw-api-model-select').val().trim();
                 const timeoutInput = parseInt($('#pw-indep-timeout').val(), 10);
                 if (timeoutInput > 0) currentLc.indepTimeout = Math.min(1800, Math.max(30, timeoutInput));
                 const $streamEl = $('#pw-indep-stream');
@@ -3477,7 +3597,7 @@ function bindEvents() {
         isProcessing = true;
 
         const refineReq = $('#pw-refine-input').val();
-        const chatInferOn = uiStateCache.chatHistory && uiStateCache.chatHistory.enabled && !isEditingTemplate;
+        const chatInferOn = localPolicy().chat && !isEditingTemplate;
         if (!refineReq && !chatInferOn) {
             toastr.warning("请输入润色意见");
             isProcessing = false;
@@ -3486,7 +3606,7 @@ function bindEvents() {
         
         lastRefineRequest = refineReq || (chatInferOn ? '[基于聊天记录更新]' : '');
 
-        if(!promptsCache.personaGen) loadData();
+        if(!localCraft) loadData();
 
         const oldText = $('#pw-result-text').val();
         const $btn = $(this).find('i').removeClass('fa-magic fa-rotate').addClass('fa-spinner fa-spin');
@@ -3626,6 +3746,7 @@ function bindEvents() {
             };
             const text = await runGeneration(config, config, isTemplateGen);
             $('#pw-result-text').val(text);
+            persistEditorText();
             $('#pw-result-area').fadeIn();
             $('#pw-request').addClass('minimized');
             if (isTemplateGen) {
@@ -3763,16 +3884,18 @@ function bindEvents() {
         const content = $('#pw-result-text').val();
         if (!content) return toastr.warning("内容为空，无法保存");
         const name = $('.persona_name').first().text().trim() || $('h5#your_name').text().trim() || "User";
-        await syncToWorldInfoViaHelper(name, content);
+        if (isProcessing || !content.trim()) return toastr.warning('请先完成生成并检查正文。');
+        $(this).prop('disabled',true);
+        try { await syncToWorldInfoViaHelper(getContext().name1 || name, content); }
+        catch(e) { toastr.error(e.message); }
+        finally { $(this).prop('disabled',false); }
     });
 
     $(document).on('click.pw', '#pw-btn-apply', async function () {
         const content = $('#pw-result-text').val();
         if (!content) return toastr.warning("内容为空");
-        const name = $('.persona_name').first().text().trim() || $('h5#your_name').text().trim() || "User";
-        await forceSavePersona(name, content);
-        toastr.success(TEXT.TOAST_SAVE_SUCCESS(name));
-        $('.popup_close').click();
+        if (isProcessing || !content.trim()) return toastr.warning('请等待生成完成并检查正文。');
+        try { forceSavePersona(content); } catch (e) { toastr.error(e.message); }
     });
 
     $(document).on('click.pw', '#pw-clear', function () {
@@ -3831,6 +3954,8 @@ function bindEvents() {
 
     $(document).on('change.pw', '#pw-api-source', function () { $('#pw-indep-settings').toggle($(this).val() === 'independent'); });
 
+    $(document).on('change.pw','#pw-model-options',function(){if(this.value)$('#pw-api-model-select').val(this.value).trigger('change');this.value='';});
+    $(document).on('change.pw','#pw-api-model-select',function(){this.value=this.value.trim();});
     $(document).on('click.pw', '#pw-api-fetch', async function (e) {
         e.preventDefault();
         const url = $('#pw-api-url').val().replace(/\/$/, '');
@@ -3838,7 +3963,8 @@ function bindEvents() {
         const $btn = $(this).find('i').addClass('fa-spin');
         const isAnthropicStyle = url.toLowerCase().includes('anthropic.com') || url.includes('/v1/messages');
         try {
-            let data = null;
+            let data = null, reason='';
+            const profile=$('#pw-api-profile-select').val();
             if (isAnthropicStyle) {
                 let base = url.replace(/\/v1\/messages$/, '').replace(/\/v1$/, '').replace(/\/$/, '');
                 const anthEp = `${base}/v1/models`;
@@ -3860,19 +3986,22 @@ function bindEvents() {
                     /\/v\d+$/.test(cleanBase) ? `${cleanBase}/models` : `${cleanBase}/v1/models`,
                     `${cleanBase}/models`
                 ];
-                for (const ep of endpoints) {
+                for (const ep of new Set(endpoints)) {
                     try {
                         const res = await fetch(ep, { method: 'GET', headers: { 'Authorization': `Bearer ${key}` } });
                         if (res.ok) { data = await res.json(); break; }
-                    } catch { }
+                        reason='HTTP '+res.status;
+                    } catch (e) {reason=e.name==='SyntaxError'?'返回非 JSON':'网络、跨域或宿主限制';}
                 }
             }
-            if (!data) throw new Error("连接失败或无法获取模型列表");
-            const rawList = data.data || data;
-            const models = (Array.isArray(rawList) ? rawList : []).map(m => (typeof m === 'string' ? m : m.id)).filter(Boolean).sort();
-            const $select = $('#pw-api-model-select').empty();
-            models.forEach(m => $select.append(`<option value="${m}">${m}</option>`));
-            if (models.length > 0) $select.val(models[0]);
+            if(profile!==$('#pw-api-profile-select').val() || url!==$('#pw-api-url').val().replace(/\/$/,'') || key!==$('#pw-api-key').val())return;
+            if (!data) throw new Error(`模型列表失败（${reason||'返回为空'}），可手填 ID 测试`);
+            const rawList = data.data || data.models || data;
+            const models = (Array.isArray(rawList) ? rawList : []).map(m => (typeof m === 'string' ? m : m?.id)).filter(m=>typeof m==='string'&&m.trim()).sort();
+            if(!models.length)throw Error('模型列表为空或格式不符，可手填 ID 测试');
+            const $select = $('#pw-model-options').empty().append(new Option('选择模型',''));
+            models.forEach(m => $select.append(new Option(m,m)));
+            if (!$('#pw-api-model-select').val().trim()) $('#pw-api-model-select').val(models[0]).trigger('change');
             toastr.success(`获取到 ${models.length} 个模型`);
         } catch (e) { toastr.error(e.message); }
         finally { $btn.removeClass('fa-spin'); }
@@ -3882,7 +4011,8 @@ function bindEvents() {
         e.preventDefault();
         const url = $('#pw-api-url').val().replace(/\/$/, '');
         const key = $('#pw-api-key').val();
-        const model = $('#pw-api-model-select').val();
+        const model = $('#pw-api-model-select').val().trim();
+        if(!model||!url)return toastr.warning('请填写 URL 和模型 ID');
         const $btn = $(this).html('<i class="fas fa-spinner fa-spin"></i>');
         const isAnthropicStyle = url.toLowerCase().includes('anthropic.com') || url.includes('/v1/messages');
         try {
@@ -3909,12 +4039,13 @@ function bindEvents() {
                 const ep = /\/v\d+$/.test(cleanBase) ? `${cleanBase}/chat/completions` : `${cleanBase}/v1/chat/completions`;
                 const res = await fetch(ep, {
                     method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
-                    body: JSON.stringify({ model: model, messages: [{ role: 'user', content: 'Hi' }], max_tokens: 5 })
+                    body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Reply only OK.' }], ...(/^gpt-[56]/i.test(model)?{max_completion_tokens:128}:{max_tokens:5}) })
                 });
-                if (res.ok) toastr.success("连接成功！");
-                else toastr.error(`失败: ${res.status}`);
+                if (!res.ok) toastr.error(`对话测试失败：HTTP ${res.status}`);
+                else if((await res.json()).choices?.length)toastr.success('对话接口已响应');
+                else toastr.warning('接口已响应，但没有返回标准对话结果');
             }
-        } catch (e) { toastr.error("请求发送失败"); }
+        } catch (e) { toastr.error(e.name==='SyntaxError'?'对话结果非 JSON':'对话请求未收到响应，请检查网络、跨域或宿主限制'); }
         finally { $btn.html('<i class="fa-solid fa-plug"></i>'); }
     });
 
@@ -4271,7 +4402,7 @@ function loadThemeCSS(fileName) {
     $('#pw-custom-style').remove();
 
     const versionQuery = `?v=${CURRENT_VERSION}`; 
-    const href = `scripts/extensions/third-party/${extensionName}/${fileName}${versionQuery}`;
+    const href = new URL(`./${fileName}${versionQuery}`, import.meta.url).href;
 
     if ($('#pw-style-link').length) {
         $('#pw-style-link').attr('href', href);
@@ -4328,7 +4459,6 @@ const renderTemplateChips = () => {
 
 // [Fix 7] History Filter Logic Update
 const renderHistoryList = () => {
-    loadData();
     const $list = $('#pw-history-list').empty();
     
     const $filterChar = $('#pw-hist-filter-char');
@@ -4440,18 +4570,15 @@ const renderHistoryList = () => {
             }
 
             if (type.includes('template')) {
-                $('#pw-template-text').val(previewText);
-                if(targetMode==='npc') npcContext.template = previewText;
-                else userContext.template = previewText;
-                saveData();
-                renderTemplateChips();
+                if(whoNow()!==targetMode||isProcessing)return;
+                replaceRouteTemplate(previewText);
                 $('.pw-tab[data-tab="editor"]').click();
                 if (!isEditingTemplate) {
                      $('#pw-toggle-edit-template').click();
                 }
                 toastr.success("已加载选中的模版");
             } else {
-                $('#pw-request').val(item.request); $('#pw-result-text').val(previewText); $('#pw-result-area').show();
+                $('#pw-request').val(item.request); $('#pw-result-text').val(previewText); $('#pw-result-area').show(); persistEditorText();
                 $('#pw-request').addClass('minimized');
                 $('.pw-tab[data-tab="editor"]').click();
             }

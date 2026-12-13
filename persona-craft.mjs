@@ -1,5 +1,7 @@
 // Local craft edition. No host access: templates, policy and input composition only.
-export const LOCAL_VERSION = '3.4.9';
+import {systemFor} from './craft-prompts.mjs';
+import {systemFor as rule11} from './legacy-11.mjs';
+export const LOCAL_VERSION = '3.7.0';
 export const OPTIONAL_MODULES = {
  intimacy:{name:'亲密关系',body:`亲密关系:
   关系取向与期待:
@@ -107,7 +109,97 @@ const WORLD_FIELDS = `世界内定位:
   文化与制度的影响:
   已有能力体系中的位置:
   与已有事件和人物的联系:`;
-export function defaultTemplate(mode) { return BASE_TEMPLATE + (mode === 'world' ? '\n' + WORLD_FIELDS : ''); }
+const oldTemplate=mode=>BASE_TEMPLATE+(mode==='world'?'\n'+WORLD_FIELDS:'');
+export function defaultTemplate(mode,target='user') {
+ const base=`基本信息:
+  姓名:
+  别称与化名:
+  年龄与外貌年龄:
+  性别与种族:
+  身份与职业:
+  人物核心:`;
+ const user=`形象与风仪:
+  整体印象与辨识点:
+  面貌与头发:
+  身高体态与身体特征:
+  声音与举止:
+  场合衣着与随身饰物:
+  非人本体与其他形态（如有）:
+  特殊感官与种族习性（如有）:
+来处与现状:
+  出身与成长环境:
+  关键经历与传承:
+  稳定生活与谋生:
+能力与知识:
+  天赋与资质:
+  所学与来源:
+  实际造诣与适用范围:
+  专业之外的技艺:
+身份与个人资源:
+  地位与实际权限:
+  财产与持有物:
+  已有关系与可动用的人脉:
+社会形象:
+  公开身份与声誉:
+  不同身份的知情范围:
+性情与生活:
+  性情底色:
+  兴趣与日常痕迹:`;
+ const npc=`外显特征:
+  容貌体态与种族形态:
+  衣着与动作辨识点:
+经历与处境:
+  来历与转折:
+  现在的生计与职责:
+  本领来源与可用资源:
+人格与判断:
+  真正在意的事:
+  主要倾向与可见表现:
+  利益冲突时的取舍与例外:
+  容易看错的事:
+自主生活:
+  常规日程与私人兴趣:
+  眼前事务与主动行动:
+  拒绝条件与替代办法:
+双向关系:
+  重要对象与共同经历:
+  双方诉求与认知差异:
+  信任变化与修复条件:
+声音与互动:
+  声音与措辞:
+  不同对象的语例:
+  压力与亲近时的变化:`;
+ const world=target==='npc'?`世界中的行动:
+  势力立场与私人利益:
+  实际制约与可用渠道:
+  消息来源与误信:
+  玩家缺席时仍在延续的往来:`:`世界中的身份:
+  地域与社会位置:
+  资格来源与承认者:
+  体系内的实力与传承位置:
+  辖域和职权的边界:
+  当地规则对生活的影响:
+  本人亲历与听闻:`;
+ return [base,target==='npc'?npc:user,mode==='world'?world:''].filter(Boolean).join('\n');
+}
+const canonical=s=>s.replace(/\r\n?/g,'\n').trim();
+function template36(mode,target='user') {
+ const role=target==='npc'?`自主行动:
+  无人介入时的日程:
+  眼前目标与可用资源:
+  拒绝条件与替代办法:
+  关系中的期待与误读:
+  改变态度的条件:`:`玩家可用条件:
+  已有身份与权限:
+  可动用的人脉与资源:
+  开局处境与未决选择:
+  表达偏好与例外:`;
+ const world=mode==='world'?`\n${WORLD_FIELDS}
+  影响实际选择的制度或人情:
+  亲历与信息来源:
+  传闻与个人判断:`:'';
+ return BASE_TEMPLATE.replace('使用条件与代价','掌握程度与适用条件').replace('核心缺陷','易出现的判断偏差').replace('长期追求','长期意愿（如有）').replace('爱好与喜恶','兴趣与喜恶')+'\n'+role+world;
+}
 const COMMON = `你是人物设定编辑，目标是生成适于LLM理解、可持续扮演的人物资料。正文使用简体中文。
 把经历与处境、核心信念、欲望、判断、行为建立因果联系。外貌、内质、社会关系、表达方式相互支撑，重点深入人物构成。
 保留用户指定的善恶、反差、身份与体验方向。性格写出成因、触发条件、可观察表现及边界；通常围绕3至5个核心特质组织，彼此有激活或抑制关系。反差有共同心理根源，缺陷实际影响决策。
@@ -126,19 +218,37 @@ const TASK_RULES = {
  generate: `任务：依据模板生成人物资料。沿用模板结构，用户明确要求时才增删相关字段。每个适用字段提供具体、简洁且可用于扮演的内容。可创作合理的个人细节；公共世界规则、既有人物事实、秘密和未来经历按材料处理。无适用对象、尚未发生或缺少世界规则依据时，明确简短标注原因，不为填满栏目而编造。说话参考短而有辨识度，和叙事片段分开。`,
  refine: `任务：局部润色已有设定。以原资料为基线，保留用户未要求修改的字段、姓名、经历与关系。只修改目标项和必须同步的直接关联内容，检查动机、表现及能力边界是否一致。原来留空且与本次修改无关的项保持原状。输出完整修改后YAML，方便逐项对比，不输出解释或差异标记。`
 };
-export function defaultRule(mode,task) { return MODE_RULES[mode]+'\n\n'+TASK_RULES[task]; }
+export function defaultRule(mode,task,target='user') {return systemFor(mode,target,task);}
 export function newLocalState(legacy) {
-  return { version:1, mode:'independent', legacy, modes:Object.fromEntries(Object.keys(MODE_NAMES).map(mode=>[mode,{ sources:{char:false,greetings:false,preset:false,persona:false}, contexts:{user:{template:defaultTemplate(mode),request:'',result:'',hasResult:false,modules:[]},npc:{template:defaultTemplate(mode),request:'',result:'',hasResult:false,modules:[]}}, rules:{} }])) };
+  const out={version:3,mode:'independent',legacy,modes:{}};
+  for(const mode of Object.keys(MODE_NAMES)){
+    const slot=out.modes[mode]={contexts:{},rules:{}};
+    for(const who of ['user','npc'])slot.contexts[who]={template:defaultTemplate(mode,who),request:'',result:'',hasResult:false,modules:[],rules:{},sources:{char:false,greetings:false,preset:false,persona:false}};
+  }
+  return out;
 }
 export function normalizeState(state,legacy) {
   if(state==null)return newLocalState(legacy);
-  if(typeof state!=='object'||state.version!==1||!state.modes)throw new Error('本地配置格式或版本不支持，请保留备份，未覆盖配置');
+  if(typeof state!=='object'||![1,2,3].includes(state.version)||!state.modes)throw new Error('本地配置格式或版本不支持，请保留备份，未覆盖配置');
   const out=newLocalState(state.legacy || legacy);out.mode=MODE_NAMES[state.mode]?state.mode:'independent';
   for(const mode of Object.keys(MODE_NAMES)){
     const s=state.modes[mode]||{},d=out.modes[mode];
-    for(const k of Object.keys(d.sources))d.sources[k]=s.sources?.[k]===true;
+    if(!s.contexts?.user || !s.contexts?.npc) throw Error('创作配置缺失，请备份原数据。');
     for(const who of ['user','npc']){
-      const c=s.contexts?.[who];if(c)for(const k of ['template','request','result','hasResult'])if(typeof c[k]===typeof d.contexts[who][k])d.contexts[who][k]=c[k];
+      const c=s.contexts[who], dest=d.contexts[who];
+      for(const k of ['template','request','result','hasResult'])if(typeof c[k]===typeof dest[k])dest[k]=c[k];
+      for(const k of Object.keys(dest.sources))dest.sources[k]=(state.version===1?s:c).sources?.[k]===true;
+      if(state.version>=2)for(const task of Object.keys(RULE_NAMES)){
+        const text=c.rules?.[task];if(typeof text!=='string'||!text.trim())continue;
+        if(state.version===2&&canonical(text)===canonical(rule11(mode,who,task)))continue;
+        dest.rules[task]=text;
+      }
+      if(typeof c.previousTemplate==='string')dest.previousTemplate=c.previousTemplate;
+      if(state.version<3&&typeof c.template==='string'){
+        const modules=Array.isArray(c.modules)?c.modules.filter(k=>Object.hasOwn(OPTIONAL_MODULES,k)):[];
+        const prior=state.version===1?oldTemplate(mode):template36(mode,who);
+        if(canonical(c.template)===canonical(applyOptionalModules(prior,modules))){dest.previousTemplate=c.template;dest.template=applyOptionalModules(defaultTemplate(mode,who),modules);}
+      }
     }
     for(const who of ['user','npc'])d.contexts[who].modules=Array.isArray(s.contexts?.[who]?.modules)?s.contexts[who].modules.filter(k=>Object.hasOwn(OPTIONAL_MODULES,k)):[];
     for(const task of Object.keys(RULE_NAMES))if(typeof s.rules?.[task]==='string')d.rules[task]=s.rules[task];
@@ -151,10 +261,14 @@ export function sourcePolicy(mode,sources={},chatEnabled=false){
 export function xmlEscape(text){return String(text??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');}
 export function buildCraftRequest({mode='independent',task='generate',target='user',name='User',template='',request='',current='',rules='',sources={},references={}}){
   if(!MODE_NAMES[mode]||!RULE_NAMES[task])throw Error('无效人设模式或任务');
+  const standard=defaultRule(mode,task,target);
+  if(mode==='world'&&!references.world?.trim())throw Error('融入世界需要勾选参考条目');
+  if(task==='refine'&&!current.trim())throw Error('没有可润色的原稿');
   const policy=sourcePolicy(mode,sources,references.chatEnabled);
   const blocks=[['target',JSON.stringify({kind:target,name})],['target_schema',template],['user_requirements',request]];
   if(current)blocks.push(['existing_profile',current]);
   for(const [key,tag]of [['world','world_reference'],['char','character_reference'],['greetings','opening_reference'],['persona','player_reference'],['chat','chat_reference']])if(policy[key]&&references[key])blocks.push([tag,references[key]]);
-  return {system:COMMON+'\n\n'+(rules||defaultRule(mode,task)),user:blocks.map(([tag,text])=>'<'+tag+'>\n'+xmlEscape(text)+'\n</'+tag+'>').join('\n\n'),policy};
+  if(policy.preset && references.preset)blocks.push(['style_reference',references.preset]);
+  return {system:rules?.trim()?rules:standard,user:blocks.map(([tag,text])=>'<'+tag+'>\n'+xmlEscape(text)+'\n</'+tag+'>').join('\n\n'),policy};
 }
 export function selectEntries(entries,selection){const ids=new Set(Array.isArray(selection)?selection.map(String):[]);return entries.filter(e=>ids.has(String(e.uid)));}
